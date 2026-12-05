@@ -189,7 +189,6 @@ class ConfigResource:
     async def set_thinking(
         self, level: ThinkingLevel, *, session_only: bool = False
     ) -> RuntimeMutationStatus:
-        """Pick the thinking level; `session_only` keeps it out of the defaults."""
         return await self.write_model(reasoning_effort=level, session_only=session_only)
 
     async def reload(self, *, reload_runtime: bool = True) -> int:

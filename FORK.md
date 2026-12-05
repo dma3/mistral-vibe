@@ -12,10 +12,22 @@ app server, which writes it to `config.toml` as the user's default
 (`active_model`, `models/<alias>/thinking`). That is wrong for an editor that
 scopes its picker to one conversation.
 
-Set `VIBE_ACP_SESSION_ONLY_CONFIG` to a truthy value (`1`, `true`, `yes`, `on`,
-case-insensitive) and `vibe-acp` sends `session_only`, so the app-server keeps
-the pick in that session's own layer and `config.toml` is left untouched.
-Unset, or any other value, gives the old behaviour: the pick persists.
+A client asks for it per pick with the request's own `_meta`:
+
+```json
+{"method": "session/set_config_option",
+ "params": {"sessionId": "...", "configId": "model", "value": "small",
+            "_meta": {"session-only-config": true}}}
+```
+
+`vibe-acp` then sends `session_only`, so the app-server keeps the pick in that
+session's own layer and `config.toml` is left untouched. `false` asks for the
+durable write even when the process defaults to session-scoped picks.
+
+For clients that cannot send `_meta`, set `VIBE_ACP_SESSION_ONLY_CONFIG` to a
+truthy value (`1`, `true`, `yes`, `on`, case-insensitive) to make every pick in
+that `vibe-acp` process session-scoped. Unset, or any other value, gives the old
+behaviour: the pick persists.
 
 Nothing else differs from upstream, so this fork tracks upstream releases
 directly.
@@ -26,11 +38,12 @@ directly.
 git clone <this fork>
 cd mistral-vibe      # this branch is acp-thinking-levels
 uv sync --all-extras
-uv run vibe-acp      # with VIBE_ACP_SESSION_ONLY_CONFIG=1 in the environment
+uv run vibe-acp      # VIBE_ACP_SESSION_ONLY_CONFIG=1 in the environment
 ```
 
 Point your editor's ACP client at `uv run vibe-acp` (or the installed
-`vibe-acp`) and set the variable in that process's environment.
+`vibe-acp`). Set the variable in that process's environment, or have the client
+send `_meta` with each picker choice.
 
 ## Rebasing onto the next upstream tag
 
@@ -42,6 +55,7 @@ uv sync --all-extras
 uv run pytest tests/acp/test_model_option.py -q
 ```
 
-The change touches `vibe/app_server/_runtime_resources.py`,
-`vibe/acp/agent.py` and `tests/acp/test_model_option.py`. Drop this file and the
-commit once upstream #1704 lands.
+The change touches `vibe/acp/agent.py`, `vibe/acp/acp_logger.py`,
+`vibe/acp/_env_flags.py`, `vibe/app_server/_runtime_resources.py` and
+`tests/acp/test_model_option.py`. Drop this file and the commit once upstream
+#1704 lands.

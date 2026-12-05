@@ -6,7 +6,6 @@ from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial, wraps
-import os
 from pathlib import Path
 import signal
 import sys
@@ -78,6 +77,7 @@ from acp.schema import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from vibe import __version__
+from vibe.acp._env_flags import env_flag
 from vibe.acp._schema import ContentBlock
 from vibe.acp._unsupported_methods import UnsupportedAgentMethods
 from vibe.acp.acp_logger import acp_message_observer
@@ -238,18 +238,17 @@ _SIGTERM_CLOSE_TIMEOUT_SECONDS = 1.0
 _RESET_AT_LOOKUP_TIMEOUT_SECONDS = 2.0
 type SessionStarter = Callable[[LocalHarnessOptions], Awaitable[AppServerSession]]
 
-# A client that sets it to a truthy value keeps the model and thinking levels it
-# picks in its own session. Unset, a pick also becomes the user's default.
+# A client asks for session-scoped model and thinking picks with the `_meta`
+# flag below; the variable makes that the process-wide default.
+SESSION_ONLY_CONFIG_META_KEY = "session-only-config"
 SESSION_ONLY_CONFIG_ENV = "VIBE_ACP_SESSION_ONLY_CONFIG"
 
 
-def session_only_config() -> bool:
-    return os.getenv(SESSION_ONLY_CONFIG_ENV, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+def session_only_config(meta_value: object = None) -> bool:
+    """A boolean `_meta` from the client wins; otherwise the variable decides."""
+    if isinstance(meta_value, bool):
+        return meta_value
+    return env_flag(SESSION_ONLY_CONFIG_ENV)
 
 
 async def _allowance_reset_at(session: AcpSession) -> str | None:
@@ -1395,9 +1394,8 @@ class VibeAcpAgent(UnsupportedAgentMethods):
     async def set_config_option(
         self, config_id: str, session_id: str, value: str | bool, **kwargs: Any
     ) -> SetSessionConfigOptionResponse:
-        del kwargs
         session = self._get_session(session_id)
-        session_only = session_only_config()
+        session_only = session_only_config(kwargs.get(SESSION_ONLY_CONFIG_META_KEY))
         try:
             match config_id, value:
                 case "mode", str(mode) if self._is_primary_mode(session, mode):
