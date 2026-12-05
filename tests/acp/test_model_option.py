@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tomllib
+from typing import Any
 
 from acp.schema import (
     SessionConfigOptionBoolean,
@@ -12,7 +13,7 @@ import pytest
 import tomli_w
 
 from tests.stubs.fake_client import FakeClient
-from vibe.acp.agent import VibeAcpAgent
+from vibe.acp.agent import SESSION_ONLY_CONFIG_ENV, VibeAcpAgent
 from vibe.acp.exceptions import InvalidRequestError
 
 
@@ -122,3 +123,66 @@ async def test_the_thinking_option_uses_the_acp_thought_level_category(
 
     options = {option.id: option for option in response.config_options or []}
     assert options["thinking"].category == "thought_level"
+
+
+def _saved_config(config_dir: Path) -> dict[str, Any]:
+    return tomllib.loads((config_dir / "config.toml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_a_session_only_client_keeps_the_thinking_pick_in_its_session(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A client that keeps its picks to itself, on a model with levels.
+    *Do*: Pick the level the user has not saved.
+    *Assert*: The session runs it and the user's config.toml is left alone.
+    """
+    monkeypatch.setenv(SESSION_ONLY_CONFIG_ENV, "1")
+    _add_model(config_dir, "small", thinking_levels=["off", "high"])
+    agent = _connected_agent()
+    response = await agent.new_session(cwd=str(tmp_path), mcp_servers=[])
+
+    try:
+        await agent.set_config_option(
+            config_id="model", session_id=response.session_id, value="small"
+        )
+        before = _saved_config(config_dir)
+        picked = await agent.set_config_option(
+            config_id="thinking", session_id=response.session_id, value="off"
+        )
+        saved = _saved_config(config_dir)
+    finally:
+        await agent.close()
+
+    assert _select(picked.config_options, "thinking").current_value == "off"
+    assert saved == before
+
+
+@pytest.mark.asyncio
+async def test_a_thinking_pick_without_the_variable_becomes_the_users_default(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A client that did not ask for session-scoped picks.
+    *Do*: Pick a thinking level.
+    *Assert*: The pick is saved for that model in the user's config.toml, as
+    before the session-scoped opt-in existed.
+    """
+    monkeypatch.delenv(SESSION_ONLY_CONFIG_ENV, raising=False)
+    _add_model(config_dir, "small", thinking_levels=["off", "high"])
+    agent = _connected_agent()
+    response = await agent.new_session(cwd=str(tmp_path), mcp_servers=[])
+
+    try:
+        await agent.set_config_option(
+            config_id="model", session_id=response.session_id, value="small"
+        )
+        picked = await agent.set_config_option(
+            config_id="thinking", session_id=response.session_id, value="off"
+        )
+        saved = _saved_config(config_dir)
+    finally:
+        await agent.close()
+
+    assert _select(picked.config_options, "thinking").current_value == "off"
+    saved_model = next(model for model in saved["models"] if model["alias"] == "small")
+    assert saved_model["thinking"] == "off"
