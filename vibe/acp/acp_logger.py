@@ -3,13 +3,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import json
 import logging
-import os
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
 from cachetools import TTLCache
 
+from vibe.acp._env_flags import env_flag
 from vibe.observability.logging import OwnerOnlyRotatingFileHandler
 from vibe.utils.platform import PRIVATE_DIRECTORY_MODE
 
@@ -29,7 +29,7 @@ _logger: logging.Logger | None = None
 
 
 def is_acp_logging_enabled() -> bool:
-    return os.getenv(ACP_LOGGING_ENABLED_KEY, "").lower() in {"1", "true", "yes"}
+    return env_flag(ACP_LOGGING_ENABLED_KEY)
 
 
 class JsonLineFormatter(logging.Formatter):

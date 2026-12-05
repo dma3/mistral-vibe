@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tomllib
+from typing import Any
 
 from acp.schema import (
     SessionConfigOptionBoolean,
@@ -12,7 +13,11 @@ import pytest
 import tomli_w
 
 from tests.stubs.fake_client import FakeClient
-from vibe.acp.agent import VibeAcpAgent
+from vibe.acp.agent import (
+    SESSION_ONLY_CONFIG_ENV,
+    SESSION_ONLY_CONFIG_META_KEY,
+    VibeAcpAgent,
+)
 from vibe.acp.exceptions import InvalidRequestError
 
 
@@ -122,3 +127,134 @@ async def test_the_thinking_option_uses_the_acp_thought_level_category(
 
     options = {option.id: option for option in response.config_options or []}
     assert options["thinking"].category == "thought_level"
+
+
+def _saved_config(config_dir: Path) -> dict[str, Any]:
+    return tomllib.loads((config_dir / "config.toml").read_text(encoding="utf-8"))
+
+
+def _saved_model(saved: dict[str, Any]) -> dict[str, Any]:
+    return next(model for model in saved["models"] if model["alias"] == "small")
+
+
+async def _pick_small_and_off(
+    agent: VibeAcpAgent, session_id: str, config_dir: Path, *, meta: bool | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Pick `small`, then its unsaved level; answer config.toml either side."""
+    forwarded = {} if meta is None else {SESSION_ONLY_CONFIG_META_KEY: meta}
+    before = _saved_config(config_dir)
+    await agent.set_config_option(
+        config_id="model", session_id=session_id, value="small", **forwarded
+    )
+    await agent.set_config_option(
+        config_id="thinking", session_id=session_id, value="off", **forwarded
+    )
+    return before, _saved_config(config_dir)
+
+
+async def _session_config(agent: VibeAcpAgent, session_id: str) -> tuple[str, str]:
+    config = agent.sessions[session_id].app_server.resources.config.current
+    return config.active_model.alias, config.active_model.thinking
+
+
+@pytest.mark.asyncio
+async def test_the_variable_keeps_both_picks_in_the_session(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A client whose process sets the variable, on a model with levels.
+    *Do*: Pick a model, then the level the user has not saved.
+    *Assert*: The session runs both and the user's config.toml is left alone.
+    """
+    monkeypatch.setenv(SESSION_ONLY_CONFIG_ENV, "1")
+    _add_model(config_dir, "small", thinking_levels=["off", "high"])
+    agent = _connected_agent()
+    response = await agent.new_session(cwd=str(tmp_path), mcp_servers=[])
+
+    try:
+        before, saved = await _pick_small_and_off(
+            agent, response.session_id, config_dir
+        )
+        picked = await _session_config(agent, response.session_id)
+    finally:
+        await agent.close()
+
+    assert picked == ("small", "off")
+    assert saved == before
+
+
+@pytest.mark.asyncio
+async def test_a_client_can_ask_for_a_session_only_pick_per_request(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A client without the variable set in its process.
+    *Do*: Ask for session-scoped picks in the request's own `_meta`.
+    *Assert*: The session runs the picks and config.toml is left alone, so a
+    picker scoped to one conversation needs no process-wide setting.
+    """
+    monkeypatch.delenv(SESSION_ONLY_CONFIG_ENV, raising=False)
+    _add_model(config_dir, "small", thinking_levels=["off", "high"])
+    agent = _connected_agent()
+    response = await agent.new_session(cwd=str(tmp_path), mcp_servers=[])
+
+    try:
+        before, saved = await _pick_small_and_off(
+            agent, response.session_id, config_dir, meta=True
+        )
+        picked = await _session_config(agent, response.session_id)
+    finally:
+        await agent.close()
+
+    assert picked == ("small", "off")
+    assert saved == before
+
+
+@pytest.mark.asyncio
+async def test_a_client_can_ask_for_a_saved_default_despite_the_variable(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A client whose process sets the variable.
+    *Do*: Ask in the request's `_meta` for the pick to become the user's default.
+    *Assert*: config.toml takes the model and its level, so the durable write
+    stays reachable once the process-wide opt-in is on.
+    """
+    monkeypatch.setenv(SESSION_ONLY_CONFIG_ENV, "1")
+    _add_model(config_dir, "small", thinking_levels=["off", "high"])
+    agent = _connected_agent()
+    response = await agent.new_session(cwd=str(tmp_path), mcp_servers=[])
+
+    try:
+        before, saved = await _pick_small_and_off(
+            agent, response.session_id, config_dir, meta=False
+        )
+    finally:
+        await agent.close()
+
+    assert saved != before
+    assert saved["active_model"] == "small"
+    assert _saved_model(saved)["thinking"] == "off"
+
+
+@pytest.mark.asyncio
+async def test_a_pick_without_the_variable_becomes_the_users_default(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A client that did not ask for session-scoped picks.
+    *Do*: Pick a model, then a thinking level.
+    *Assert*: The pick is saved for that model in the user's config.toml, as
+    before the session-scoped opt-in existed.
+    """
+    monkeypatch.delenv(SESSION_ONLY_CONFIG_ENV, raising=False)
+    _add_model(config_dir, "small", thinking_levels=["off", "high"])
+    agent = _connected_agent()
+    response = await agent.new_session(cwd=str(tmp_path), mcp_servers=[])
+
+    try:
+        before, saved = await _pick_small_and_off(
+            agent, response.session_id, config_dir
+        )
+    finally:
+        await agent.close()
+
+    assert saved != before
+    assert saved["active_model"] == "small"
+    assert _saved_model(saved)["thinking"] == "off"
